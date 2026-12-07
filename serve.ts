@@ -1,8 +1,9 @@
-// A tiny static server for game/ (Node 22, standard library only), so an entry can be played
-// locally without a build step: `node serve.ts` serves game/ on http://127.0.0.1:8080.
-// It sends the MIME types a browser game needs, refuses any path outside game/, and logs each
-// request (used to prove localhost-only). This is a development convenience, not a web server
-// for the internet.
+// A tiny static server for game/ (Node 22, standard library only), so an
+// entry can be played locally without a build step: `node serve.ts` serves
+// game/ on http://127.0.0.1:8080 (`--port` to change it). It sends the MIME
+// types a browser game needs, refuses any path outside game/, and logs each
+// request to stdout (method, path, status, client) — the log is how a
+// play-test proves the game loads nothing but its own files from localhost.
 import { createReadStream, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, normalize, resolve, sep } from 'node:path';
@@ -14,7 +15,7 @@ const portIndex = args.indexOf('--port');
 const requested = portIndex === -1 ? 8080 : Number(args[portIndex + 1]);
 const port = Number.isInteger(requested) && requested > 0 && requested < 65536 ? requested : 8080;
 
-const MIME: Record<string, string> = {
+const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
@@ -39,30 +40,34 @@ const MIME: Record<string, string> = {
 };
 
 createServer((request, response) => {
+  const client = request.socket.remoteAddress ?? '-';
   const url = new URL(request.url ?? '/', 'http://127.0.0.1');
-  let pathname: string;
+  let pathname;
   try {
     pathname = decodeURIComponent(url.pathname);
   } catch {
+    console.log(`${client} ${request.method} ${request.url} 400`);
     response.writeHead(400).end('bad request');
     return;
   }
-  console.log(`${request.method} ${url.pathname}${url.search} from ${request.socket.remoteAddress}`);
   if (pathname.endsWith('/')) pathname += 'index.html';
   const file = resolve(join(root, normalize(pathname)));
   if (file !== root && !file.startsWith(root + sep)) {
+    console.log(`${client} ${request.method} ${pathname} 403`);
     response.writeHead(403).end('forbidden');
     return;
   }
-  let size: number;
+  let size;
   try {
     const stats = statSync(file);
     if (!stats.isFile()) throw new Error('not a file');
     size = stats.size;
   } catch {
+    console.log(`${client} ${request.method} ${pathname} 404`);
     response.writeHead(404).end('not found');
     return;
   }
+  console.log(`${client} ${request.method} ${pathname} 200`);
   response.writeHead(200, {
     'content-type': MIME[extname(file).toLowerCase()] ?? 'application/octet-stream',
     'content-length': size,
@@ -70,5 +75,5 @@ createServer((request, response) => {
   });
   createReadStream(file).pipe(response);
 }).listen(port, '127.0.0.1', () => {
-  console.log(`game/ is on http://127.0.0.1:${port}`);
+  console.log(`game/ is on 127.0.0.1:${port}`);
 });

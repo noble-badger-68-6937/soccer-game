@@ -1,393 +1,464 @@
-// Drawing only: the world's state and the current screen in, pixels out. The 1280x720
-// playfield is scaled to fit the window and centred, the margin filled with the backdrop
-// colour. A golden-hour ground: stands full of a seeded crowd that jumps when a goal goes
-// in, a striped pitch with marked areas, two goals with nets, readable kits, a ball that
-// rises off its shadow when shot, and a scoreboard with the clock. Text that holds a
-// number is rebuilt only when the number changes, so a frame allocates nothing.
+// Sunset Strikers — everything drawn, in order: stands, pitch, nets,
+// players, ball, posts, scoreboard, ticker, aim reticle, screen panel,
+// vignette. The canvas backing store is exactly 1280x720; CSS stretches it.
 
-import { BALL, DISPLAY_FONT, FIELD, FONT, GOAL, MATCH_SECONDS, PALETTE, PITCH, TEAMS } from './config.js';
-import { PHASE_CELEBRATE, PHASE_OVER, PHASE_PLAY, PHASE_TITLE } from './world.js';
 import { createRandom } from './random.js';
+import { DISPLAY_FONT, FIELD, FONT, GOAL, PALETTE, PITCH, TEAMS } from './config.js';
 
 export const SCREEN_TITLE = 'title';
 export const SCREEN_PLAY = 'play';
 export const SCREEN_PAUSED = 'paused';
 export const SCREEN_OVER = 'over';
 
-const CENTRE_X = PITCH.x + PITCH.width / 2;
-const CENTRE_Y = PITCH.y + PITCH.height / 2;
-const MOUTH_TOP = CENTRE_Y - GOAL.mouth / 2;
-const MOUTH_BOTTOM = CENTRE_Y + GOAL.mouth / 2;
-const CROWD_DOTS = 620;
+const CROWD_COLOURS = ['#e8e4d8', '#d8c9a3', '#c96f4a', '#7fb3d5', '#e0e0e0', '#f2b8c6', '#9db98a', '#5b7fa6'];
 
-/** A crowd member's seat: side, position along it, colour and jump phase. */
-function buildCrowd(random) {
-  const dots = [];
-  const colours = ['#f2c94c', '#e5534b', '#7fd4ff', '#f4ead8', '#ff9a5c', '#9db8d6', '#7ddc8a', '#e8b64c'];
-  for (let i = 0; i < CROWD_DOTS; i += 1) {
-    const side = Math.floor(random() * 4);
-    let x = 0;
-    let y = 0;
-    if (side === 0) { x = 24 + random() * 1232; y = 14 + random() * 78; }
-    else if (side === 1) { x = 24 + random() * 1232; y = 626 + random() * 78; }
-    else if (side === 2) { x = 14 + random() * 62; y = 130 + random() * 460; }
-    else { x = 1204 + random() * 62; y = 130 + random() * 460; }
-    dots.push({ x, y, colour: colours[Math.floor(random() * colours.length)], phase: random() * Math.PI * 2, size: 2.5 + random() * 2.5 });
-  }
-  return dots;
+/** "MM:SS" counting up from 00:00; the fractional minute shows as seconds. */
+export function clockText(elapsed) {
+  const mm = Math.floor(elapsed);
+  const ss = Math.floor((elapsed - mm) * 60);
+  return `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
 }
 
-function clockText(clock) {
-  const elapsed = MATCH_SECONDS - clock;
-  const minutes = Math.floor(elapsed);
-  const seconds = Math.floor((elapsed - minutes) * 60);
-  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
-}
+export function createRenderer(canvas, seed) {
+  canvas.width = FIELD.width;
+  canvas.height = FIELD.height;
+  const ctx = canvas.getContext('2d');
 
-export function createRenderer(canvas, seed = 1) {
-  const context = canvas.getContext('2d');
-  const view = { scale: 1, x: 0, y: 0 };
-  const crowd = buildCrowd(createRandom(seed * 7919 + 13));
-  const fonts = new Map();
-
-  function resize() {
-    const ratio = window.devicePixelRatio || 1;
-    const width = Math.round(window.innerWidth * ratio);
-    const height = Math.round(window.innerHeight * ratio);
-    canvas.width = width;
-    canvas.height = height;
-    view.scale = Math.min(width / FIELD.width, height / FIELD.height);
-    view.x = (width - FIELD.width * view.scale) / 2;
-    view.y = (height - FIELD.height * view.scale) / 2;
+  // The crowd: 620 seeded dots around the pitch, each with a jump phase.
+  const crowd = [];
+  const rng = createRandom(seed * 7919 + 13);
+  function addDot(x, y) {
+    crowd.push({
+      x,
+      y,
+      colour: CROWD_COLOURS[Math.floor(rng() * CROWD_COLOURS.length)],
+      size: 2.5 + rng() * 2.5,
+      phase: rng() * Math.PI * 2,
+    });
   }
+  for (let i = 0; i < 200; i++) addDot(10 + rng() * 1260, 6 + rng() * 94);
+  for (let i = 0; i < 200; i++) addDot(10 + rng() * 1260, 622 + rng() * 92);
+  for (let i = 0; i < 110; i++) addDot(6 + rng() * 74, 120 + rng() * 480);
+  for (let i = 0; i < 110; i++) addDot(1200 + rng() * 74, 120 + rng() * 480);
 
-  function font(size, display = false) {
-    const key = `${size}:${display ? 'd' : 'u'}`;
-    if (!fonts.has(key)) fonts.set(key, `${display ? 'bold ' : ''}${size}px ${display ? DISPLAY_FONT : FONT}`);
-    return fonts.get(key);
-  }
-
-  function text(value, x, y, size, color, align = 'left', display = false) {
-    context.font = font(size, display);
-    context.fillStyle = color;
-    context.textAlign = align;
-    context.textBaseline = 'alphabetic';
-    context.fillText(value, x, y);
-  }
-
-  function circle(x, y, r, color) {
-    context.fillStyle = color;
-    context.beginPath();
-    context.arc(x, y, r, 0, Math.PI * 2);
-    context.fill();
-  }
-
-  function drawStands(state, t) {
-    context.fillStyle = PALETTE.stand;
-    context.fillRect(0, 0, FIELD.width, FIELD.height);
-    // Stand tiers: a darker band nearest the pitch on each side.
-    context.fillStyle = PALETTE.standEdge;
-    context.fillRect(0, PITCH.y - 14, FIELD.width, 14);
-    context.fillRect(0, PITCH.y + PITCH.height, FIELD.width, 14);
-    context.fillRect(PITCH.x - 14, PITCH.y, 14, PITCH.height);
-    context.fillRect(PITCH.x + PITCH.width, PITCH.y, 14, PITCH.height);
-    // The crowd: dots that jump with the excitement of the moment.
-    const jump = state.crowd;
-    for (let i = 0; i < crowd.length; i += 1) {
-      const dot = crowd[i];
-      const lift = jump * Math.abs(Math.sin(t * 9 + dot.phase)) * 7;
-      circle(dot.x, dot.y - lift, dot.size, dot.colour);
+  function drawStands(excitement, time) {
+    ctx.fillStyle = PALETTE.stands;
+    ctx.fillRect(0, 0, FIELD.width, FIELD.height);
+    // Floodlight glows in the top corners.
+    for (const cx of [60, 1220]) {
+      const glow = ctx.createRadialGradient(cx, 24, 4, cx, 24, 150);
+      glow.addColorStop(0, 'rgba(255, 236, 170, 0.30)');
+      glow.addColorStop(1, 'rgba(255, 236, 170, 0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(cx - 150, 0, 300, 150);
     }
-    // Floodlight glow in the corners, golden hour.
-    const glow = context.createRadialGradient(60, 40, 10, 60, 40, 220);
-    glow.addColorStop(0, 'rgba(255,170,90,0.28)');
-    glow.addColorStop(1, 'rgba(255,170,90,0)');
-    context.fillStyle = glow;
-    context.fillRect(0, 0, 300, 220);
-    const glow2 = context.createRadialGradient(1220, 40, 10, 1220, 40, 220);
-    glow2.addColorStop(0, 'rgba(255,170,90,0.28)');
-    glow2.addColorStop(1, 'rgba(255,170,90,0)');
-    context.fillStyle = glow2;
-    context.fillRect(980, 0, 300, 220);
+    // Darker tier bands hugging the pitch.
+    ctx.fillStyle = PALETTE.tier;
+    ctx.fillRect(80, 100, 1120, 10);
+    ctx.fillRect(80, 610, 1120, 10);
+    ctx.fillRect(80, 110, 10, 500);
+    ctx.fillRect(1190, 110, 10, 500);
+    // The crowd jumps when the excitement rises.
+    for (const dot of crowd) {
+      const jump = Math.abs(Math.sin(time * 9 + dot.phase)) * 7 * excitement;
+      ctx.fillStyle = dot.colour;
+      ctx.beginPath();
+      ctx.arc(dot.x, dot.y - jump, dot.size, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
   function drawPitch() {
-    // Mowing stripes.
-    for (let i = 0; i < 11; i += 1) {
-      context.fillStyle = i % 2 === 0 ? PALETTE.grassA : PALETTE.grassB;
-      context.fillRect(PITCH.x + (i * PITCH.width) / 11, PITCH.y, PITCH.width / 11 + 1, PITCH.height);
+    const stripeW = PITCH.w / 11;
+    for (let i = 0; i < 11; i++) {
+      ctx.fillStyle = i % 2 === 0 ? PALETTE.stripeA : PALETTE.stripeB;
+      ctx.fillRect(PITCH.x + i * stripeW, PITCH.y, stripeW + 1, PITCH.h);
     }
-    context.strokeStyle = PALETTE.line;
-    context.lineWidth = 3;
-    context.strokeRect(PITCH.x, PITCH.y, PITCH.width, PITCH.height);
-    // Halfway line and centre circle.
-    context.beginPath();
-    context.moveTo(CENTRE_X, PITCH.y);
-    context.lineTo(CENTRE_X, PITCH.y + PITCH.height);
-    context.stroke();
-    context.beginPath();
-    context.arc(CENTRE_X, CENTRE_Y, 70, 0, Math.PI * 2);
-    context.stroke();
-    circle(CENTRE_X, CENTRE_Y, 4, PALETTE.line);
-    // Penalty boxes and six-yard boxes, both ends.
+    ctx.strokeStyle = PALETTE.line;
+    ctx.lineWidth = 2.5;
+    ctx.globalAlpha = 0.9;
+    // Boundary and halfway line.
+    ctx.strokeRect(PITCH.x, PITCH.y, PITCH.w, PITCH.h);
+    ctx.beginPath();
+    ctx.moveTo(640, PITCH.y);
+    ctx.lineTo(640, PITCH.y + PITCH.h);
+    ctx.stroke();
+    // Centre circle and spot.
+    ctx.beginPath();
+    ctx.arc(640, 360, 70, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = PALETTE.line;
+    ctx.beginPath();
+    ctx.arc(640, 360, 4, 0, Math.PI * 2);
+    ctx.fill();
+    // Penalty boxes, six-yard boxes, spots and arcs, both ends.
     for (const side of [0, 1]) {
-      const x0 = side === 0 ? PITCH.x : PITCH.x + PITCH.width;
-      const dir = side === 0 ? 1 : -1;
-      context.strokeRect(Math.min(x0, x0 + dir * 150), CENTRE_Y - 130, 150, 260);
-      context.strokeRect(Math.min(x0, x0 + dir * 60), CENTRE_Y - 80, 60, 160);
-      context.beginPath();
-      context.arc(x0 + dir * 105, CENTRE_Y, 4, 0, Math.PI * 2);
-      context.fillStyle = PALETTE.line;
-      context.fill();
-      // Penalty arc.
-      context.beginPath();
-      context.arc(x0 + dir * 105, CENTRE_Y, 55, side === 0 ? -Math.PI / 3 : Math.PI - Math.PI / 3, side === 0 ? Math.PI / 3 : Math.PI + Math.PI / 3);
-      context.stroke();
+      const lineX = side === 0 ? PITCH.x : PITCH.x + PITCH.w;
+      const boxX = side === 0 ? lineX : lineX - 150;
+      ctx.strokeRect(boxX, 230, 150, 260);
+      const sixX = side === 0 ? lineX : lineX - 60;
+      ctx.strokeRect(sixX, 280, 60, 160);
+      const spotX = side === 0 ? lineX + 100 : lineX - 100;
+      ctx.beginPath();
+      ctx.arc(spotX, 360, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      if (side === 0) ctx.arc(spotX, 360, 55, -Math.PI / 3, Math.PI / 3);
+      else ctx.arc(spotX, 360, 55, (Math.PI * 2) / 3, (Math.PI * 4) / 3);
+      ctx.stroke();
     }
     // Corner arcs.
-    for (const cx of [PITCH.x, PITCH.x + PITCH.width]) {
-      for (const cy of [PITCH.y, PITCH.y + PITCH.height]) {
-        context.beginPath();
-        context.arc(cx, cy, 18, 0, Math.PI * 2);
-        context.stroke();
-      }
+    for (const [cx, cy, a0, a1] of [
+      [PITCH.x, PITCH.y, 0, Math.PI / 2],
+      [PITCH.x + PITCH.w, PITCH.y, Math.PI / 2, Math.PI],
+      [PITCH.x, PITCH.y + PITCH.h, -Math.PI / 2, 0],
+      [PITCH.x + PITCH.w, PITCH.y + PITCH.h, Math.PI, (Math.PI * 3) / 2],
+    ]) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, 18, a0, a1);
+      ctx.stroke();
     }
+    ctx.globalAlpha = 1;
   }
 
-  function drawGoals() {
+  /** The net boxes, drawn before the players so the ball can sit inside. */
+  function drawNets() {
     for (const side of [0, 1]) {
-      const x0 = side === 0 ? PITCH.x - GOAL.depth : PITCH.x + PITCH.width;
-      // Net: a translucent box with a grid, behind the posts.
-      context.fillStyle = 'rgba(255,255,255,0.10)';
-      context.fillRect(x0, MOUTH_TOP, GOAL.depth, GOAL.mouth);
-      context.strokeStyle = PALETTE.net;
-      context.lineWidth = 1;
-      for (let gx = 0; gx <= GOAL.depth; gx += 8) {
-        context.beginPath();
-        context.moveTo(x0 + gx, MOUTH_TOP);
-        context.lineTo(x0 + gx, MOUTH_BOTTOM);
-        context.stroke();
+      const lineX = side === 0 ? PITCH.x : PITCH.x + PITCH.w;
+      const x0 = side === 0 ? lineX - GOAL.depth : lineX;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.10)';
+      ctx.fillRect(x0, GOAL.mouthTop, GOAL.depth, GOAL.mouthBottom - GOAL.mouthTop);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+      ctx.lineWidth = 1;
+      for (let gx = x0; gx <= x0 + GOAL.depth; gx += 8) {
+        ctx.beginPath();
+        ctx.moveTo(gx, GOAL.mouthTop);
+        ctx.lineTo(gx, GOAL.mouthBottom);
+        ctx.stroke();
       }
-      for (let gy = MOUTH_TOP; gy <= MOUTH_BOTTOM; gy += 10) {
-        context.beginPath();
-        context.moveTo(x0, gy);
-        context.lineTo(x0 + GOAL.depth, gy);
-        context.stroke();
+      for (let gy = GOAL.mouthTop; gy <= GOAL.mouthBottom; gy += 10) {
+        ctx.beginPath();
+        ctx.moveTo(x0, gy);
+        ctx.lineTo(x0 + GOAL.depth, gy);
+        ctx.stroke();
       }
     }
   }
 
+  /** Posts and crossbars, drawn after the players so they sit on top. */
   function drawPosts() {
-    context.fillStyle = PALETTE.post;
-    for (const gx of [PITCH.x, PITCH.x + PITCH.width]) {
-      for (const gy of [MOUTH_TOP, MOUTH_BOTTOM]) {
-        context.beginPath();
-        context.arc(gx, gy, GOAL.post + 2, 0, Math.PI * 2);
-        context.fill();
+    for (const side of [0, 1]) {
+      const lineX = side === 0 ? PITCH.x : PITCH.x + PITCH.w;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(lineX, GOAL.mouthTop);
+      ctx.lineTo(lineX, GOAL.mouthBottom);
+      ctx.stroke();
+      for (const py of [GOAL.mouthTop, GOAL.mouthBottom]) {
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#9aa5a0';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(lineX, py, GOAL.postR + 2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
       }
     }
-    context.strokeStyle = PALETTE.post;
-    context.lineWidth = 4;
-    context.beginPath();
-    context.moveTo(PITCH.x, MOUTH_TOP);
-    context.lineTo(PITCH.x, MOUTH_BOTTOM);
-    context.moveTo(PITCH.x + PITCH.width, MOUTH_TOP);
-    context.lineTo(PITCH.x + PITCH.width, MOUTH_BOTTOM);
-    context.stroke();
   }
 
-  function drawPlayer(p, state, t) {
-    const team = TEAMS[p.team];
-    const celebrating = state.phase === PHASE_CELEBRATE && state.scorer === p;
-    const jump = celebrating ? Math.abs(Math.sin(t * 10)) * 12 : 0;
-    const y = p.y - jump;
-    // Shadow.
-    context.fillStyle = 'rgba(0,0,0,0.28)';
-    context.beginPath();
-    context.ellipse(p.x, p.y + 10, 14, 5, 0, 0, Math.PI * 2);
-    context.fill();
-    // Controlled ring.
-    if (p.controlled) {
-      context.strokeStyle = 'rgba(255,255,255,0.95)';
-      context.lineWidth = 2.5;
-      context.beginPath();
-      context.arc(p.x, y, 19, 0, Math.PI * 2);
-      context.stroke();
-      // Stamina bar.
-      const w = 34;
-      context.fillStyle = 'rgba(0,0,0,0.55)';
-      context.fillRect(p.x - w / 2, y - 34, w, 5);
-      context.fillStyle = p.stamina > 30 ? PALETTE.good : PALETTE.danger;
-      context.fillRect(p.x - w / 2 + 1, y - 33, (w - 2) * (p.stamina / 100), 3);
-      text('YOU', p.x, y - 40, 11, '#ffffff', 'center');
+  function drawPlayers(world, time) {
+    for (const p of world.players) {
+      const team = TEAMS[p.team];
+      const jump = world.phase === 'celebrate' && world.scorer === p ? Math.abs(Math.sin(time * 10)) * 12 : 0;
+      const x = p.x;
+      const y = p.y - jump;
+      // Shadow on the grass.
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.30)';
+      ctx.beginPath();
+      ctx.ellipse(p.x, p.y + 6, 12, 4.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Goalkeepers get a white glove ring.
+      if (p.role === 'GK') {
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(x, y, 16.5, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      // The controlled player: white ring, stamina bar, YOU tag.
+      if (world.players.indexOf(p) === world.controlledIndex) {
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(x, y, 19, 0, Math.PI * 2);
+        ctx.stroke();
+        const barW = 34;
+        const frac = Math.max(0, Math.min(1, p.stamina / 100));
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+        ctx.fillRect(x - barW / 2, y - 32, barW, 5);
+        ctx.fillStyle = frac > 0.5 ? '#58d68d' : frac > 0.25 ? '#f2b705' : '#e5534b';
+        ctx.fillRect(x - barW / 2, y - 32, barW * frac, 5);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = `bold 10px ${FONT}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'alphabetic';
+        ctx.fillText('YOU', x, y - 36);
+      }
+      // Shirt, trim ring, number, head, facing tick.
+      ctx.fillStyle = team.shirt;
+      ctx.strokeStyle = team.trim;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(x, y, 13, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `bold 11px ${FONT}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(p.num), x, y + 0.5);
+      const hx = x + p.fx * 9;
+      const hy = y + p.fy * 9;
+      ctx.fillStyle = p.skin;
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.35)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(hx, hy, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(hx + p.fx * 5, hy + p.fy * 5);
+      ctx.lineTo(hx + p.fx * 10, hy + p.fy * 10);
+      ctx.stroke();
     }
-    // Body: shirt circle with trim ring and number.
-    circle(p.x, y, 13, team.shirt);
-    context.strokeStyle = team.trim;
-    context.lineWidth = 2;
-    context.beginPath();
-    context.arc(p.x, y, 13, 0, Math.PI * 2);
-    context.stroke();
-    text(String(p.number), p.x, y + 4, 12, p.team === 0 ? '#3a1c00' : '#ffffff', 'center');
-    // Facing tick: where the player is looking (and will pass or shoot).
-    context.strokeStyle = 'rgba(255,255,255,0.85)';
-    context.lineWidth = 2.5;
-    context.beginPath();
-    context.moveTo(p.x + Math.cos(p.facing) * 14, y + Math.sin(p.facing) * 14);
-    context.lineTo(p.x + Math.cos(p.facing) * 20, y + Math.sin(p.facing) * 20);
-    context.stroke();
-    // Goalkeeper gloves: a white band.
-    if (p.role === 'GK') {
-      context.strokeStyle = '#ffffff';
-      context.lineWidth = 3;
-      context.beginPath();
-      context.arc(p.x, y, 9, 0, Math.PI * 2);
-      context.stroke();
-    }
   }
 
-  function drawBall(ball) {
-    const lift = ball.z * 0.45;
-    // Shadow stays on the grass; the ball rises above it when shot.
-    context.fillStyle = 'rgba(0,0,0,0.32)';
-    context.beginPath();
-    context.ellipse(ball.x, ball.y + 4, 9 - Math.min(4, ball.z * 0.02), 3.5, 0, 0, Math.PI * 2);
-    context.fill();
-    const r = BALL.radius + ball.z * 0.012;
-    circle(ball.x, ball.y - lift, r, PALETTE.ball);
-    context.strokeStyle = PALETTE.ballMark;
-    context.lineWidth = 1.5;
-    context.beginPath();
-    context.arc(ball.x, ball.y - lift, r, 0, Math.PI * 2);
-    context.stroke();
-    circle(ball.x - 2, ball.y - lift - 1, 2, PALETTE.ballMark);
-    circle(ball.x + 3, ball.y - lift + 2, 1.6, PALETTE.ballMark);
+  function drawBall(world) {
+    const b = world.ball;
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+    ctx.beginPath();
+    ctx.ellipse(b.x, b.y + 4, 8, 3, 0, 0, Math.PI * 2);
+    ctx.fill();
+    const by = b.y - b.z * 0.45;
+    const r = 7 + b.z * 0.012;
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#1a1a1a';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(b.x, by, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#1a1a1a';
+    ctx.beginPath();
+    ctx.arc(b.x - 2.5, by - 2, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(b.x + 3, by + 2.5, 1.8, 0, Math.PI * 2);
+    ctx.fill();
   }
 
-  function drawScoreboard(state) {
+  function drawScoreboard(world) {
+    const x = 360;
+    const y = 8;
     const w = 560;
-    const x = (FIELD.width - w) / 2;
-    const y = 10;
-    context.fillStyle = PALETTE.panel;
-    context.fillRect(x, y, w, 58);
-    context.strokeStyle = PALETTE.panelEdge;
-    context.lineWidth = 2;
-    context.strokeRect(x, y, w, 58);
-    text(TEAMS[0].name.toUpperCase(), x + 16, y + 26, 17, TEAMS[0].shirt, 'left');
-    text(TEAMS[1].name.toUpperCase(), x + w - 16, y + 26, 17, TEAMS[1].shirt, 'right');
-    text(`${state.score[0]}  –  ${state.score[1]}`, FIELD.width / 2, y + 30, 26, PALETTE.text, 'center', true);
-    text(clockText(state.clock), FIELD.width / 2 - 34, y + 52, 15, PALETTE.gold, 'right');
-    text('GOLDEN HOUR CUP FINAL', FIELD.width / 2 + 34, y + 52, 11, PALETTE.muted, 'left');
+    const h = 58;
+    ctx.fillStyle = PALETTE.panel;
+    ctx.strokeStyle = PALETTE.gold;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.fill();
+    ctx.stroke();
+    ctx.textBaseline = 'alphabetic';
+    ctx.font = `bold 15px ${FONT}`;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = TEAMS[0].shirt;
+    ctx.fillText(TEAMS[0].short, x + 16, y + 24);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = TEAMS[1].shirt;
+    ctx.fillText(TEAMS[1].short, x + w - 16, y + 24);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `bold 30px ${DISPLAY_FONT}`;
+    ctx.textAlign = 'center';
+    ctx.fillText(`${world.score[0]} – ${world.score[1]}`, 640, y + 32);
+    ctx.font = `bold 14px ${FONT}`;
+    ctx.fillStyle = PALETTE.goldBright;
+    ctx.textAlign = 'right';
+    ctx.fillText(clockText(world.elapsed), 630, y + 52);
+    ctx.font = `11px ${FONT}`;
+    ctx.fillStyle = PALETTE.muted;
+    ctx.textAlign = 'left';
+    ctx.fillText('GOLDEN HOUR CUP FINAL', 650, y + 52);
   }
 
-  function drawTicker(state) {
-    if (state.commentaryT > 0 && state.commentary) {
-      context.fillStyle = 'rgba(10,18,12,0.75)';
-      context.fillRect(16, 668, 640, 34);
-      text(state.commentary, 28, 691, 16, PALETTE.text, 'left');
+  function drawTicker(world) {
+    if (!world.commentary) return;
+    ctx.font = `14px ${FONT}`;
+    const textW = ctx.measureText(world.commentary).width;
+    ctx.fillStyle = 'rgba(8, 14, 10, 0.80)';
+    ctx.fillRect(16, 682, textW + 28, 26);
+    ctx.fillStyle = PALETTE.text;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText(world.commentary, 30, 700);
+  }
+
+  function drawHint() {
+    ctx.font = `12px ${FONT}`;
+    ctx.fillStyle = PALETTE.hint;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText('WASD / Arrows move · Space pass · K shoot · X tackle · Shift sprint · P pause', 1264, 700);
+  }
+
+  function drawAim(aim) {
+    if (!aim) return;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(aim.x - 9, aim.y);
+    ctx.lineTo(aim.x + 9, aim.y);
+    ctx.moveTo(aim.x, aim.y - 9);
+    ctx.lineTo(aim.x, aim.y + 9);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(aim.x, aim.y, 4, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  function dimOverlay() {
+    ctx.fillStyle = 'rgba(6, 12, 8, 0.72)';
+    ctx.fillRect(0, 0, FIELD.width, FIELD.height);
+  }
+
+  function panel(x, y, w, h) {
+    ctx.fillStyle = '#0e1a12';
+    ctx.strokeStyle = PALETTE.gold;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  function drawTitle(world, best) {
+    dimOverlay();
+    panel(300, 110, 680, 500);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = PALETTE.goldBright;
+    ctx.font = `44px ${DISPLAY_FONT}`;
+    ctx.fillText('SUNSET STRIKERS', 640, 190);
+    ctx.fillStyle = TEAMS[0].shirt;
+    ctx.font = `bold 16px ${FONT}`;
+    ctx.fillText('GOLDEN HOUR CUP FINAL', 640, 224);
+    ctx.fillStyle = PALETTE.text;
+    ctx.font = `16px ${FONT}`;
+    ctx.fillText('Five-a-side under the floodlights —', 640, 272);
+    ctx.fillText('Sunset Strikers vs Harbour Blues.', 640, 296);
+    ctx.fillText('Ninety minutes in ninety seconds.', 640, 320);
+    ctx.fillStyle = PALETTE.muted;
+    ctx.font = `14px ${FONT}`;
+    ctx.fillText('WASD / Arrows — move    Space — pass    K — shoot', 640, 372);
+    ctx.fillText('X — tackle    Shift — sprint    Click — shoot at the point', 640, 396);
+    ctx.fillText('P — pause    M — mute    R — restart', 640, 420);
+    if (best) {
+      ctx.fillStyle = PALETTE.goldBright;
+      ctx.font = `bold 15px ${FONT}`;
+      ctx.fillText(`Best result: ${best}`, 640, 462);
     }
-    text('WASD / arrows move   •   Space pass   •   K or click shoot   •   X tackle   •   Shift sprint   •   P pause   •   M mute', FIELD.width - 16, 691, 13, PALETTE.muted, 'right');
+    ctx.fillStyle = PALETTE.goldBright;
+    ctx.font = `bold 18px ${FONT}`;
+    ctx.fillText('Press Enter or click to kick off', 640, 540);
   }
 
-  function drawAim(state, aim) {
-    if (!aim || state.phase !== PHASE_PLAY) return;
-    context.strokeStyle = 'rgba(255,255,255,0.6)';
-    context.lineWidth = 2;
-    context.beginPath();
-    context.arc(aim.x, aim.y, 12, 0, Math.PI * 2);
-    context.stroke();
-    context.beginPath();
-    context.moveTo(aim.x - 18, aim.y);
-    context.lineTo(aim.x - 6, aim.y);
-    context.moveTo(aim.x + 6, aim.y);
-    context.lineTo(aim.x + 18, aim.y);
-    context.moveTo(aim.x, aim.y - 18);
-    context.lineTo(aim.x, aim.y - 6);
-    context.moveTo(aim.x, aim.y + 6);
-    context.lineTo(aim.x, aim.y + 18);
-    context.stroke();
+  function drawGoalBanner(world) {
+    ctx.fillStyle = 'rgba(6, 12, 8, 0.45)';
+    ctx.fillRect(0, 240, FIELD.width, 180);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = PALETTE.goldBright;
+    ctx.font = `72px ${DISPLAY_FONT}`;
+    ctx.fillText('GOAL!', 640, 316);
+    const scorer = world.scorer ? world.scorer.name : '';
+    const teamName = world.scorer ? TEAMS[world.scorer.team].name : '';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `bold 24px ${FONT}`;
+    ctx.fillText(`${scorer} • ${teamName} • ${world.score[0]} – ${world.score[1]}`, 640, 362);
   }
 
-  function drawPanel(title, lines, prompt, accent) {
-    const width = 640;
-    const height = 150 + lines.length * 34;
-    const x = (FIELD.width - width) / 2;
-    const y = (FIELD.height - height) / 2;
-    context.fillStyle = 'rgba(8,14,10,0.72)';
-    context.fillRect(0, 0, FIELD.width, FIELD.height);
-    context.fillStyle = PALETTE.panel;
-    context.fillRect(x, y, width, height);
-    context.strokeStyle = accent || PALETTE.panelEdge;
-    context.lineWidth = 3;
-    context.strokeRect(x, y, width, height);
-    text(title, FIELD.width / 2, y + 72, 44, PALETTE.text, 'center', true);
-    for (let i = 0; i < lines.length; i += 1) {
-      text(lines[i], FIELD.width / 2, y + 118 + i * 34, 20, PALETTE.muted, 'center');
+  function drawPaused() {
+    dimOverlay();
+    panel(440, 280, 400, 160);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = PALETTE.text;
+    ctx.font = `bold 40px ${DISPLAY_FONT}`;
+    ctx.fillText('PAUSED', 640, 348);
+    ctx.fillStyle = PALETTE.muted;
+    ctx.font = `15px ${FONT}`;
+    ctx.fillText('Press P to resume', 640, 392);
+  }
+
+  function drawOver(world, best) {
+    dimOverlay();
+    panel(330, 150, 620, 420);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = PALETTE.goldBright;
+    ctx.font = `40px ${DISPLAY_FONT}`;
+    ctx.fillText('FULL TIME', 640, 218);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `bold 28px ${FONT}`;
+    ctx.fillText(`Sunset Strikers ${world.score[0]} – ${world.score[1]} Harbour Blues`, 640, 272);
+    ctx.fillStyle = PALETTE.text;
+    ctx.font = `20px ${FONT}`;
+    ctx.fillText(world.result || '', 640, 312);
+    ctx.fillStyle = PALETTE.muted;
+    ctx.font = `16px ${FONT}`;
+    ctx.fillText(`Shots ${world.shots[0]} – ${world.shots[1]}  •  Saves ${world.saves[0]} – ${world.saves[1]}`, 640, 352);
+    if (best) {
+      ctx.fillStyle = PALETTE.goldBright;
+      ctx.font = `bold 15px ${FONT}`;
+      ctx.fillText(`Best result: ${best}`, 640, 392);
     }
-    text(prompt, FIELD.width / 2, y + height - 26, 20, PALETTE.gold, 'center');
+    ctx.fillStyle = PALETTE.goldBright;
+    ctx.font = `bold 16px ${FONT}`;
+    ctx.fillText('Press R to play again', 640, 500);
   }
 
-  function drawTitle(state, best) {
-    drawPanel(
-      'SUNSET STRIKERS',
-      [
-        'The Golden Hour Cup final — 5-a-side, ninety minutes in ninety seconds.',
-        'Sunset Strikers (orange) take on Harbour Blues (blue) under the floodlights.',
-        'WASD or arrows to move  •  Space to pass  •  K or click to shoot  •  X to tackle',
-        'Hold Shift to sprint — it costs stamina. Watch the bar above your player.',
-        best ? `Best result here: ${best}` : 'No cup won here yet — make this the night.',
-      ],
-      'Press Enter or click to kick off',
-    );
+  function drawVignette() {
+    const grad = ctx.createRadialGradient(640, 360, 320, 640, 360, 780);
+    grad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0.28)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, FIELD.width, FIELD.height);
   }
 
-  function drawGoalBanner(state) {
-    const scorer = state.scorer;
-    context.fillStyle = 'rgba(8,14,10,0.45)';
-    context.fillRect(0, 250, FIELD.width, 150);
-    text('GOAL!', FIELD.width / 2, 330, 84, PALETTE.gold, 'center', true);
-    if (scorer) text(`${scorer.name}  •  ${TEAMS[scorer.team].name}  •  ${state.score[0]} – ${state.score[1]}`, FIELD.width / 2, 372, 24, PALETTE.text, 'center');
-  }
-
-  function drawOver(state, best) {
-    const [home, away] = state.score;
-    const lines = [
-      `Sunset Strikers ${home}  –  ${away} Harbour Blues`,
-      state.result,
-      `Shots ${state.shots[0]} – ${state.shots[1]}   •   Saves ${state.saves[0]} – ${state.saves[1]}`,
-      best ? `Best result here: ${best}` : '',
-    ].filter((line) => line !== '');
-    drawPanel('FULL TIME', lines, 'Press R to play again', home > away ? PALETTE.good : PALETTE.panelEdge);
-  }
-
-  /** Paint one frame: stands, pitch, goals, players, ball, scoreboard, then the screen's panel. */
-  function draw(state, screen, best, t, aim) {
-    context.setTransform(1, 0, 0, 1, 0, 0);
-    context.fillStyle = PALETTE.backdrop;
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
-    drawStands(state, t);
+  /**
+   * Paint the world on `screen` (title / play / paused / over) at render
+   * time `time` (seconds; fixed at 42 for staged shots). `aim` is the
+   * mouse point in field coordinates, or null.
+   */
+  function draw(world, screen, best, time, aim) {
+    drawStands(world.crowd, time);
     drawPitch();
-    drawGoals();
-    for (const p of state.players) drawPlayer(p, state, t);
-    drawBall(state.ball);
+    drawNets();
+    drawPlayers(world, time);
+    drawBall(world);
     drawPosts();
-    drawScoreboard(state);
-    drawTicker(state);
-    drawAim(state, aim);
-    if (screen === SCREEN_TITLE) drawTitle(state, best);
-    else if (state.phase === PHASE_CELEBRATE) drawGoalBanner(state);
-    else if (screen === SCREEN_PAUSED) drawPanel('PAUSED', ['The match waits for you.'], 'Press P to resume');
-    else if (screen === SCREEN_OVER) drawOver(state, best);
-    // Vignette: a soft dark edge over everything.
-    const vig = context.createRadialGradient(640, 360, 320, 640, 360, 760);
-    vig.addColorStop(0, 'rgba(0,0,0,0)');
-    vig.addColorStop(1, 'rgba(0,0,0,0.22)');
-    context.fillStyle = vig;
-    context.fillRect(0, 0, FIELD.width, FIELD.height);
+    drawScoreboard(world);
+    drawTicker(world);
+    drawHint();
+    if (screen === SCREEN_PLAY) drawAim(aim);
+    if (world.phase === 'celebrate' && screen === SCREEN_PLAY) drawGoalBanner(world);
+    if (screen === SCREEN_TITLE) drawTitle(world, best);
+    else if (screen === SCREEN_PAUSED) drawPaused();
+    else if (screen === SCREEN_OVER) drawOver(world, best);
+    drawVignette();
   }
 
-  resize();
-  window.addEventListener('resize', resize);
   return { draw, clockText };
 }

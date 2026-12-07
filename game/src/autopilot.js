@@ -1,74 +1,77 @@
-// A simple autopilot that plays the home team the way a decent player would: chase the
-// ball, dribble at goal, pass when pressed, shoot in range. The screenshot scenes and the
-// self-test both drive the real world through this, so every staged frame is a position a
-// short game really reaches — never a hand-placed tableau.
+// The autopilot: drives the controlled home player for the screenshot
+// staging and the self-test. Never used by the live game.
+//
+// With the ball it dribbles at the goal, veering around the nearest
+// defender, shooting inside 250 px (no aim point, so the far-corner rule
+// applies) and passing when pressed. Against the ball it presses the
+// carrier — tackling inside 30 px — or chases a loose ball, sprinting
+// when far away.
 
-import { PITCH } from './config.js';
+import { GOAL } from './config.js';
 import { attackGoalX } from './world.js';
 
-const CENTRE_Y = PITCH.y + PITCH.height / 2;
+function steer(drive, me, tx, ty, sprint) {
+  const dx = tx - me.x;
+  const dy = ty - me.y;
+  const d = Math.hypot(dx, dy);
+  if (d < 8) {
+    drive.mx = 0;
+    drive.my = 0;
+    drive.sprint = false;
+    return d;
+  }
+  drive.mx = dx / d;
+  drive.my = dy / d;
+  drive.sprint = sprint;
+  return d;
+}
 
-/**
- * The input for the controlled home player this step: {mx, my, sprint, pass, shoot,
- * shootAt, tackle}. `state` is the world's state; `random` is the world's seeded random.
- */
 export function autopilotInput(state, random) {
+  const drive = { mx: 0, my: 0, sprint: false, pass: false, shoot: false, tackle: false, aimX: null, aimY: null };
+  const me = state.players[state.controlledIndex];
+  if (!me) return drive;
   const ball = state.ball;
-  const controlled = state.players[state.controlledIndex];
-  if (!controlled) return { mx: 0, my: 0, sprint: false, pass: false, shoot: false, shootAt: null, tackle: false };
-  const input = { mx: 0, my: 0, sprint: false, pass: false, shoot: false, shootAt: null, tackle: false };
+  const carrier = ball.owner;
   const goalX = attackGoalX(0);
-  const dx = ball.x - controlled.x;
-  const dy = ball.y - controlled.y;
-  const distBall = Math.hypot(dx, dy);
 
-  const steer = (tx, ty, sprint = false) => {
-    const sx = tx - controlled.x;
-    const sy = ty - controlled.y;
-    const len = Math.hypot(sx, sy) || 1;
-    input.mx = sx / len;
-    input.my = sy / len;
-    input.sprint = sprint;
-  };
-
-  if (ball.owner === controlled) {
-    const distGoal = Math.hypot(goalX - controlled.x, CENTRE_Y - controlled.y);
-    let nearestFoe = Infinity;
+  if (carrier === me) {
+    // Dribble at a point just in front of the goal, veering around the
+    // nearest defender. The point is inside the pitch: running onto the
+    // goal line itself would leave the carrier shooting from behind it.
+    let tx = goalX - 80;
+    let ty = GOAL.centreY;
+    let nearest = null;
+    let nd = Infinity;
     for (const p of state.players) {
-      if (p.team === 1 && p.role !== 'GK') nearestFoe = Math.min(nearestFoe, Math.hypot(p.x - controlled.x, p.y - controlled.y));
+      if (p.team !== 1) continue;
+      const d = Math.hypot(p.x - me.x, p.y - me.y);
+      if (d < nd) {
+        nd = d;
+        nearest = p;
+      }
     }
-    if (distGoal < 250) {
-      // No aim point: shootBall aims at the corner farthest from the keeper.
-      input.shoot = true;
-      input.shootAt = null;
-      return input;
+    const dx = goalX - me.x;
+    const dy = GOAL.centreY - me.y;
+    const gd = Math.hypot(dx, dy) || 1;
+    if (nearest && nd < 100) {
+      const cross = (dx / gd) * (nearest.y - me.y) - (dy / gd) * (nearest.x - me.x);
+      const veer = cross > 0 ? -1 : 1;
+      tx += (-dy / gd) * 80 * veer;
+      ty += (dx / gd) * 80 * veer;
     }
-    if (nearestFoe < 40 && random() < 0.1) {
-      input.pass = true;
-      return input;
-    }
-    // Dribble at goal, veering around the nearest defender.
-    let ty = CENTRE_Y;
-    let closest = null;
-    let closestD = Infinity;
-    for (const p of state.players) {
-      if (p.team !== 1 || p.role === 'GK') continue;
-      const d = Math.hypot(p.x - controlled.x, p.y - controlled.y);
-      if (d < closestD) { closestD = d; closest = p; }
-    }
-    if (closest && closestD < 100) ty += controlled.y < closest.y ? -80 : 80;
-    steer(goalX, ty, distGoal > 320);
-    return input;
+    steer(drive, me, tx, ty, gd > 150);
+    if (gd < 250 && me.x < goalX - 30) drive.shoot = true;
+    if (nd < 40 && random() < 0.1) drive.pass = true;
+  } else if (carrier && carrier.team === 0) {
+    // A teammate has it: push up to support.
+    steer(drive, me, me.anchorX + 70, me.anchorY, false);
+  } else if (carrier) {
+    // Press the away carrier; tackle when close.
+    const d = steer(drive, me, carrier.x, carrier.y, Math.hypot(carrier.x - me.x, carrier.y - me.y) > 150);
+    if (d < 30) drive.tackle = true;
+  } else {
+    // Chase a loose ball.
+    steer(drive, me, ball.x, ball.y, Math.hypot(ball.x - me.x, ball.y - me.y) > 150);
   }
-
-  if (ball.owner && ball.owner.team === 1) {
-    // Press the ball carrier.
-    steer(ball.owner.x, ball.owner.y, true);
-    if (distBall < 30) input.tackle = true;
-    return input;
-  }
-
-  // Loose ball: chase it.
-  steer(ball.x, ball.y, distBall > 120);
-  return input;
+  return drive;
 }

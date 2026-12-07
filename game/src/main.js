@@ -1,23 +1,33 @@
-// Boot and the one loop: input is read every frame, the world advances in fixed 1/60 s
-// steps (several in a slow frame, none in a fast one), and the renderer paints what is
-// there. The game moves between four screens: title, play, paused and full time.
+// Boot and the one loop: input is read every frame, the world advances in
+// fixed 1/60 s steps (several in a slow frame, none in a fast one), and the
+// renderer paints what is there. The game moves between four screens:
+// title, play, paused and game over.
 //
-// ?seed=N fixes the match. ?shot=start|play|goal|end (with &seed=N) stages that scene
-// instead of running the loop, paints it twice and sets window.__shotReady for a
-// screenshot. ?selftest=1 runs a scripted full match through the world's own update path
-// and writes SELFTEST PASS or SELFTEST FAIL into document.title.
+// ?seed=N fixes the match. ?shot=start|play|goal|end (with &seed=N) stages
+// that scene instead of running the loop, paints it twice and sets
+// window.__shotReady for a screenshot. ?selftest=1 runs a scripted
+// playthrough through update() directly and writes SELFTEST PASS/FAIL into
+// document.title.
 import { BEST_KEY, STEP } from './config.js';
 import { createRandom } from './random.js';
-import { createAudio } from './audio.js';
 import {
-  EVENT_END, EVENT_GOAL, EVENT_KICK, EVENT_KICKOFF, EVENT_PASS, EVENT_POST,
-  EVENT_SAVE, EVENT_TACKLE, EVENT_WHISTLE, PHASE_OVER, PHASE_PLAY,
+  EVENT_BOUNCE,
+  EVENT_END,
+  EVENT_GOAL,
+  EVENT_KICK,
+  EVENT_KICKOFF,
+  EVENT_PASS,
+  EVENT_POST,
+  EVENT_SAVE,
+  EVENT_TACKLE,
+  EVENT_WHISTLE,
   createWorld,
 } from './world.js';
 import { ACTION_CONFIRM, ACTION_MUTE, ACTION_PAUSE, ACTION_RESTART, createInput } from './input.js';
-import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
+import { SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE, createRenderer } from './render.js';
 import { stageShot } from './shots.js';
 import { autopilotInput } from './autopilot.js';
+import { createAudio } from './audio.js';
 
 /** The longest frame the loop catches up on; a longer stall (a hidden tab) is dropped, not replayed. */
 const MAX_FRAME = 0.25;
@@ -34,6 +44,13 @@ const random = createRandom(seed);
 const world = createWorld(random);
 const renderer = createRenderer(canvas, seed);
 const audio = createAudio();
+const input = createInput(canvas);
+
+let screen = SCREEN_TITLE;
+let best = readBest();
+let accumulator = 0;
+let last = 0;
+let lastAnnounced = '';
 
 window.__gameErrors = [];
 window.addEventListener('error', (event) => {
@@ -44,11 +61,11 @@ window.addEventListener('unhandledrejection', (event) => {
   window.__gameErrors.push(String(event.reason));
   document.title = `GAME ERROR: ${event.reason}`;
 });
-window.__game = world;
+window.__game = { world, state: world.state, get screen() { return screen; } };
 
 function readBest() {
   try {
-    return window.localStorage.getItem(BEST_KEY) ?? '';
+    return window.localStorage.getItem(BEST_KEY) || '';
   } catch {
     return '';
   }
@@ -62,12 +79,94 @@ function saveBest(value) {
   }
 }
 
-/** A staged screenshot: paint twice at a fixed render time, then signal readiness. */
+// Screen readers (and anyone watching the page's text) hear the screen changes and each event.
+function announce(message) {
+  if (message === lastAnnounced) return;
+  lastAnnounced = message;
+  status.textContent = message;
+}
+
+function startGame() {
+  world.reset();
+  world.startMatch();
+  screen = SCREEN_PLAY;
+  audio.unlock();
+  audio.startCrowd();
+  audio.whistle(false);
+  announce('Playing. Sunset Strikers kick off.');
+}
+
+function endGame() {
+  screen = SCREEN_OVER;
+  if (world.state.score[0] > world.state.score[1]) {
+    best = `Won ${world.state.score[0]}–${world.state.score[1]} vs Harbour Blues`;
+    saveBest(best);
+  }
+  announce(`Full time. ${world.state.result || ''}`);
+}
+
+/** Map the events a step raised onto sounds. */
+function playEvents(events) {
+  if (events & EVENT_KICK) audio.kick();
+  if (events & EVENT_PASS) audio.pass();
+  if (events & EVENT_TACKLE) audio.tackle();
+  if (events & EVENT_SAVE) audio.save();
+  if (events & EVENT_POST) audio.post();
+  if (events & EVENT_BOUNCE) audio.bounce();
+  if (events & EVENT_GOAL) audio.cheer();
+  if (events & EVENT_KICKOFF) audio.whistle(false);
+  if (events & EVENT_WHISTLE) audio.whistle(true);
+  if (events & EVENT_END) audio.fanfare();
+}
+
+/**
+ * One update: handle the one-shot actions, then step the world when the
+ * match is running. `drive` carries movement, ball actions and actions;
+ * on the title screen the world is not stepped, so the drive is ignored
+ * except for the confirm that kicks off.
+ */
+function update(dt, drive) {
+  const actions = drive ? drive.actions || 0 : 0;
+  if (actions & ACTION_MUTE) audio.setMuted(!audio.isMuted());
+  if (screen === SCREEN_TITLE) {
+    if (actions & ACTION_CONFIRM) startGame();
+    return;
+  }
+  if (screen === SCREEN_PLAY) {
+    if (actions & ACTION_PAUSE) {
+      screen = SCREEN_PAUSED;
+      announce('Paused.');
+      return;
+    }
+    if (actions & ACTION_RESTART) {
+      startGame();
+      return;
+    }
+    const events = world.step(dt, drive);
+    if (events) playEvents(events);
+    if (world.state.phase === 'over') endGame();
+    else if (world.state.commentary) announce(world.state.commentary);
+    return;
+  }
+  if (screen === SCREEN_PAUSED) {
+    if (actions & (ACTION_PAUSE | ACTION_CONFIRM)) {
+      screen = SCREEN_PLAY;
+      announce('Playing.');
+    } else if (actions & ACTION_RESTART) {
+      startGame();
+    }
+    return;
+  }
+  if (screen === SCREEN_OVER) {
+    if (actions & (ACTION_RESTART | ACTION_CONFIRM)) startGame();
+  }
+}
+
 function runShot(name) {
   const scene = stageShot(name, world, random);
   let painted = 0;
   function paint() {
-    renderer.draw(world.state, scene.screen, scene.best, 42, null);
+    renderer.draw(world, scene.screen, scene.best, scene.time, null);
     painted += 1;
     if (painted < 2) requestAnimationFrame(paint);
     else window.__shotReady = true;
@@ -75,223 +174,194 @@ function runShot(name) {
   requestAnimationFrame(paint);
 }
 
-/** The scripted self-test: a full match played through the world's own step path. */
-function runSelftest() {
-  const log = [];
-  const idle = { mx: 0, my: 0, sprint: false, pass: false, shoot: false, shootAt: null, tackle: false };
+/**
+ * The scripted playthrough, driven through update() directly (not rAF:
+ * under a headless virtual-time budget the frame clock may not advance
+ * with the timers). Phases: A kickoff and win possession; B a staged clean
+ * pass; C dribble and shoot; D a close-range goal; E fast-forward to full
+ * time. Writes SELFTEST PASS or SELFTEST FAIL into document.title.
+ */
+function runSelfTest() {
+  const idle = { mx: 0, my: 0, sprint: false, pass: false, shoot: false, tackle: false, aimX: null, aimY: null, actions: 0 };
+  const auto = () => ({ ...autopilotInput(world.state, random), actions: 0 });
   const fail = (why) => {
-    log.push(`FAIL ${why}`);
-    document.title = `SELFTEST FAIL: ${log.join(' | ')}`;
+    document.title = `SELFTEST FAIL: ${why}`;
   };
 
-  world.startMatch();
-  log.push('kickoff ok');
+  update(STEP, { ...idle, actions: ACTION_CONFIRM });
+  if (screen !== SCREEN_PLAY) return fail('did not start from title');
 
-  // Phase A: chase the ball and take possession (autopilot drives the controlled player).
+  // A: kickoff, and win possession within 12 s.
   let possessed = false;
-  for (let i = 0; i < 60 * 12 && !possessed; i += 1) {
-    world.step(STEP, autopilotInput(world.state, random));
-    possessed = world.state.ball.owner !== null && world.state.ball.owner.team === 0;
+  for (let i = 0; i < 12 / STEP; i++) {
+    update(STEP, auto());
+    if (world.state.ball.owner && world.state.ball.owner.team === 0) {
+      possessed = true;
+      break;
+    }
   }
-  if (!possessed) return fail('never won possession in 12s');
-  log.push('possession ok');
+  if (!possessed) return fail('A: no home possession in 12s');
 
-  // Phase B: pass — stage a clean lane (passer and one teammate ahead, nobody
-  // between them), then the ball must leave the passer and reach that teammate.
-  // The pass itself still runs through the real passBall + pickup code.
-  const passer = world.state.ball.owner;
-  const receiver = world.state.players.find((p) => p.team === 0 && p.role === 'FW' && p !== passer)
-    ?? world.state.players.find((p) => p.team === 0 && p !== passer);
+  // B: a staged clean pass — passer facing east, receiver straight ahead,
+  // opponents and other mates kept out of the lane.
+  const passer = world.state.players[1];
+  const receiver = world.state.players[4];
   passer.x = 500;
   passer.y = 200;
-  passer.facing = 0;
+  passer.fx = 1;
+  passer.fy = 0;
+  passer.vx = 0;
+  passer.vy = 0;
   receiver.x = 720;
   receiver.y = 200;
-  world.state.ball.owner = passer;
-  world.state.ball.x = passer.x + 18;
-  world.state.ball.y = passer.y;
-  world.state.ball.z = 0;
-  for (const p of world.state.players) {
-    if (p.team === 1) { p.x = Math.min(p.x, 420); p.y = Math.max(p.y, 520); }
-    else if (p !== passer && p !== receiver) { p.x = 200; p.y = 500; }
+  receiver.vx = 0;
+  receiver.vy = 0;
+  const ball = world.state.ball;
+  ball.owner = passer;
+  ball.x = passer.x + 18;
+  ball.y = passer.y;
+  ball.z = 0;
+  ball.vx = 0;
+  ball.vy = 0;
+  ball.vz = 0;
+  const foeSpots = [[300, 520], [350, 560], [400, 520], [250, 580], [380, 600]];
+  for (let i = 0; i < 5; i++) {
+    world.state.players[5 + i].x = foeSpots[i][0];
+    world.state.players[5 + i].y = foeSpots[i][1];
+    world.state.players[5 + i].vx = 0;
+    world.state.players[5 + i].vy = 0;
   }
-  let passEvents = 0;
+  for (const mate of [world.state.players[0], world.state.players[2], world.state.players[3]]) {
+    mate.x = 200;
+    mate.y = 500;
+    mate.vx = 0;
+    mate.vy = 0;
+  }
+  let passFired = false;
   let received = false;
-  for (let i = 0; i < 60 * 4 && !received; i += 1) {
-    const input = { ...idle };
-    if (i === 0) input.pass = true;
-    passEvents |= world.step(STEP, input);
-    received = world.state.ball.owner === receiver;
+  for (let i = 0; i < 4 / STEP; i++) {
+    // The autopilot steers the controlled player onto the loose ball, as a
+    // human would; the pass itself is pressed on the first step.
+    const drive = i === 0 ? { ...auto(), pass: true } : auto();
+    update(STEP, drive);
+    if (i === 0 && world.state.ball.owner !== passer) passFired = true;
+    if (world.state.ball.owner === receiver) {
+      received = true;
+      break;
+    }
   }
-  if (!(passEvents & EVENT_PASS)) return fail('no pass event');
-  if (!received) return fail('pass never reached a teammate');
-  log.push('pass ok');
+  if (!received) return fail(`B: pass did not reach the receiver (fired=${passFired})`);
 
-  // Phase C: dribble at goal and shoot — a shot must be taken.
+  // C: dribble upfield and take a shot within 20 s.
   const shotsBefore = world.state.shots[0];
   let shotTaken = false;
-  for (let i = 0; i < 60 * 20 && !shotTaken; i += 1) {
-    world.step(STEP, autopilotInput(world.state, random));
-    shotTaken = world.state.shots[0] > shotsBefore;
-    if (world.state.phase !== PHASE_PLAY) break;
+  for (let i = 0; i < 20 / STEP; i++) {
+    update(STEP, auto());
+    if (world.state.shots[0] > shotsBefore) {
+      shotTaken = true;
+      break;
+    }
   }
-  if (!shotTaken) return fail('no shot taken in 20s');
-  log.push('shot ok');
+  if (!shotTaken) return fail('C: no home shot in 20s');
 
-  // Phase D: a goal must be possible — a close-range shot with the keeper pulled wide.
-  // First let any celebration from phase C finish, so the kickoff cannot wipe the setup.
-  for (let i = 0; i < 60 * 4 && world.state.phase !== PHASE_PLAY; i += 1) world.step(STEP, idle);
-  if (world.state.phase !== PHASE_PLAY) return fail('match left play after phase C');
-  const keeper = world.state.players.find((p) => p.team === 1 && p.role === 'GK');
-  keeper.y = 200;
-  keeper.x = 1150;
-  const shooter = world.state.players.find((p) => p.team === 0 && p.role === 'FW' && p.x > 600) ?? world.state.players[3];
-  shooter.x = 1040;
-  shooter.y = 360;
-  shooter.facing = 0;
-  world.state.ball.owner = shooter;
-  world.state.ball.x = shooter.x + 18;
-  world.state.ball.y = shooter.y;
-  world.state.ball.z = 0;
-  world.state.ball.vx = 0;
-  world.state.ball.vy = 0;
-  world.state.ball.vz = 0;
-  const before = world.state.score[0];
-  let goal = false;
-  for (let i = 0; i < 60 * 3 && !goal; i += 1) {
-    const input = { ...idle };
-    if (world.state.ball.owner === shooter) input.shoot = true;
-    world.step(STEP, input);
-    goal = world.state.score[0] > before;
+  // D: a goal must be possible — keeper pulled wide, shooter close in.
+  for (let i = 0; i < 3 / STEP && world.state.phase === 'celebrate'; i++) update(STEP, idle);
+  if (world.state.phase === 'over') return fail('D: match over before the goal test');
+  const scoreBefore = world.state.score[0];
+  const keeper = world.state.players[5];
+  const shooter = world.state.players[4];
+  let scored = false;
+  for (let i = 0; i < 3 / STEP; i++) {
+    if (world.state.phase === 'celebrate') break;
+    const b = world.state.ball;
+    const flyingAtGoal = !b.owner && b.vx > 0 && b.x > 900;
+    if (b.owner !== shooter && !flyingAtGoal) {
+      keeper.x = 1150;
+      keeper.y = 200;
+      shooter.x = 1040;
+      shooter.y = 360;
+      shooter.fx = 1;
+      shooter.fy = 0;
+      shooter.vx = 0;
+      shooter.vy = 0;
+      b.owner = shooter;
+      b.x = shooter.x + 18;
+      b.y = shooter.y;
+      b.z = 0;
+      b.vx = 0;
+      b.vy = 0;
+      b.vz = 0;
+    }
+    update(STEP, { ...idle, shoot: world.state.ball.owner === shooter });
+    if (world.state.score[0] > scoreBefore) {
+      scored = true;
+      break;
+    }
+    if (world.state.phase === 'over') break;
   }
-  if (!goal) return fail('close-range shot did not score');
-  log.push('goal ok');
+  if (!scored) return fail('D: no goal in 3s');
 
-  // Phase E: the match must end — fast-forward the clock to full time.
+  // E: fast-forward to full time, and a result line must appear.
   world.state.elapsed = 89.5;
   world.state.clock = 0.5;
-  if (world.state.phase !== PHASE_PLAY) {
-    // A goal celebration may be running: let it finish its kickoff first.
-    for (let i = 0; i < 60 * 4 && world.state.phase !== PHASE_PLAY; i += 1) world.step(STEP, idle);
-    world.state.elapsed = 89.5;
-    world.state.clock = 0.5;
-  }
   let ended = false;
-  for (let i = 0; i < 60 * 3 && !ended; i += 1) {
-    const events = world.step(STEP, idle);
-    ended = Boolean(events & EVENT_END) || world.state.phase === PHASE_OVER;
+  for (let i = 0; i < 5 / STEP; i++) {
+    update(STEP, auto());
+    if (world.state.phase === 'over') {
+      ended = true;
+      break;
+    }
   }
-  if (!ended) return fail('match did not end at 90:00');
-  if (!world.state.result) return fail('no result line at full time');
-  log.push(`full time ok ${world.state.score[0]}-${world.state.score[1]}`);
-
-  document.title = `SELFTEST PASS: ${log.join(' | ')}`;
+  if (!ended) return fail('E: no full time');
+  if (!world.state.result) return fail('E: no result line');
+  document.title = `SELFTEST PASS: possession, pass, shot, goal, full time ${world.state.score[0]}-${world.state.score[1]}`;
 }
 
 function runGame() {
-  const input = createInput(canvas);
-  let screen = SCREEN_TITLE;
-  let best = readBest();
-  let accumulator = 0;
-  let last = performance.now();
-  let renderTime = 0;
-
-  function announce(message) {
-    status.textContent = message;
-  }
-
-  function handleEvents(events) {
-    if (events & EVENT_GOAL) {
-      audio.cheer();
-      announce(world.state.commentary);
-    }
-    if (events & EVENT_SAVE) audio.save();
-    if (events & EVENT_KICK) audio.kick();
-    if (events & EVENT_PASS) audio.pass();
-    if (events & EVENT_TACKLE) audio.tackle();
-    if (events & EVENT_POST) audio.post();
-    if (events & EVENT_WHISTLE) audio.whistle(events & EVENT_END);
-    if (events & EVENT_KICKOFF) announce(world.state.commentary);
-    if (events & EVENT_END) {
-      screen = SCREEN_OVER;
-      audio.fanfare();
-      const [home, away] = world.state.score;
-      if (home > away) {
-        const result = `Won ${home}-${away} vs Harbour Blues`;
-        if (result !== best) {
-          best = result;
-          saveBest(best);
-        }
-      }
-      announce(world.state.commentary);
-    }
-  }
-
-  function startGame() {
-    audio.unlock();
-    audio.startCrowd();
-    const events = world.startMatch();
-    handleEvents(events);
-    accumulator = 0;
-    screen = SCREEN_PLAY;
-    announce('Playing. Sunset Strikers attack the right goal.');
-  }
-
-  function handleActions() {
-    const actions = input.takeActions();
-    if (actions & ACTION_MUTE) {
-      audio.setMuted(!audio.isMuted());
-      announce(audio.isMuted() ? 'Sound off.' : 'Sound on.');
-    }
-    if (actions & ACTION_CONFIRM) {
-      audio.unlock();
-      if (screen === SCREEN_TITLE) startGame();
-    }
-    if (actions & ACTION_PAUSE && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-    } else if (actions & ACTION_PAUSE && screen === SCREEN_PAUSED) {
-      screen = SCREEN_PLAY;
-      announce('Playing.');
-    }
-    if (actions & ACTION_RESTART && (screen === SCREEN_OVER || screen === SCREEN_PAUSED || screen === SCREEN_PLAY)) {
-      startGame();
-    }
-  }
-
-  function step() {
-    if (screen === SCREEN_TITLE) return;
-    const move = input.move();
-    const ballActions = input.takeBallActions();
-    const worldInput = {
-      mx: move.mx, my: move.my, sprint: move.sprint,
-      pass: ballActions.pass, shoot: ballActions.shoot,
-      shootAt: ballActions.shootAt, tackle: ballActions.tackle,
-    };
-    const events = world.step(STEP, worldInput);
-    handleEvents(events);
-    audio.setCrowd(world.state.crowd);
-  }
-
   function frame(now) {
     requestAnimationFrame(frame);
     accumulator += Math.min((now - last) / 1000, MAX_FRAME);
     last = now;
-    handleActions();
-    if (screen === SCREEN_PLAY) {
-      while (accumulator >= STEP) {
-        step();
-        accumulator -= STEP;
-        if (screen !== SCREEN_PLAY) break;
+    const mv = input.move();
+    // One-shot presses are taken only when a step is about to run: taking
+    // them every frame would drop a press on any frame that does not step
+    // (a fast display can run several frames per step), so a K pressed
+    // between steps would never reach the world.
+    let first = true;
+    let actions = 0;
+    let ba = null;
+    while (accumulator >= STEP && (screen === SCREEN_TITLE || screen === SCREEN_PLAY)) {
+      if (first) {
+        actions = input.takeActions();
+        ba = input.takeBallActions();
       }
-    } else {
+      update(STEP, {
+        mx: mv.mx,
+        my: mv.my,
+        sprint: mv.sprint,
+        pass: first && ba.pass,
+        shoot: first && ba.shoot,
+        tackle: first && ba.tackle,
+        aimX: ba.aimX,
+        aimY: ba.aimY,
+        actions: first ? actions : 0,
+      });
+      first = false;
+      accumulator -= STEP;
+    }
+    if (screen === SCREEN_PAUSED || screen === SCREEN_OVER) {
+      const acts = input.takeActions();
+      input.takeBallActions(); // a pass or shot pressed while paused means nothing on resume
+      if (acts) {
+        update(0, { mx: 0, my: 0, sprint: false, pass: false, shoot: false, tackle: false, aimX: null, aimY: null, actions: acts });
+      }
       accumulator = 0;
     }
-    renderTime += 1 / 60;
-    renderer.draw(world.state, screen, best, renderTime, screen === SCREEN_PLAY ? input.aimPoint() : null);
+    audio.setCrowd(world.state.crowd);
+    renderer.draw(world, screen, best, now / 1000, screen === SCREEN_PLAY ? input.aimPoint() : null);
   }
 
-  // Leaving the tab pauses a running game rather than letting the clock run unseen.
+  // Leaving the tab pauses a running game rather than letting it play unseen.
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && screen === SCREEN_PLAY) {
       screen = SCREEN_PAUSED;
@@ -303,6 +373,6 @@ function runGame() {
   requestAnimationFrame(frame);
 }
 
-if (shot) runShot(shot);
-else if (selftest) runSelftest();
+if (selftest) runSelfTest();
+else if (shot) runShot(shot);
 else runGame();

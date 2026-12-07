@@ -1,130 +1,135 @@
-// Every tuning number and colour in one place. The playfield is a fixed 1280x720 logical area;
-// the renderer scales it to the window, so no rule below depends on the screen size.
-// The pitch sits inside a ring of stands; the two goals stand on its left and right ends.
+// Sunset Strikers — every tuning number, colour and name in one place.
+// The playfield is a fixed 1280x720 logical area; the renderer scales it to
+// the window, so no rule below depends on the screen size.
 
 export const FIELD = { width: 1280, height: 720 };
 
 /** The simulation's fixed step, in seconds: 60 updates a second whatever the display's rate. */
 export const STEP = 1 / 60;
 
-/** The pitch, in field coordinates. Goals stand on its left (home defends) and right ends. */
-export const PITCH = { x: 90, y: 110, width: 1100, height: 500 };
+/** The pitch: x 90-1190, y 110-610. Goals sit on the left and right ends. */
+export const PITCH = { x: 90, y: 110, w: 1100, h: 500 };
 
-/** The goal mouth, centred on the pitch's middle line; the net is GOAL_DEPTH deep. */
-export const GOAL = { mouth: 150, depth: 26, post: 5 };
+/** A goal mouth is 150 px tall (y 285-435); the net is 26 px deep behind the line. */
+export const GOAL = { mouthTop: 285, mouthBottom: 435, centreY: 360, depth: 26, postR: 5 };
 
-/** A match lasts 90 match-minutes, played in 90 real seconds: one second is one minute. */
+/** Ninety match-minutes in ninety real seconds: one real second is one match minute. */
 export const MATCH_SECONDS = 90;
 
-/** How long the GOAL! celebration lasts before the conceding team kicks off again. */
+/** How long the GOAL! banner and the scorer's celebration last. */
 export const CELEBRATE_SECONDS = 2.5;
 
 export const PLAYER = {
   radius: 13,
+  /** Base running speed, px/s. */
   speed: 232,
-  sprintSpeed: 322,
-  dribbleFactor: 0.88,
+  /** Sprint speed while stamina lasts. */
+  sprint: 322,
+  /** The carrier moves at this fraction of their speed while dribbling. */
+  dribble: 0.88,
+  /** Speed of a player run by the AI rather than the human. */
   aiSpeed: 216,
+  /** How fast a goalkeeper shuffles along the line. */
   gkSpeed: 250,
-  gkDiveSpeed: 300,
+  /** How fast a goalkeeper dives at a shot. */
+  gkDive: 300,
+  /** A tackle lands within this range of the carrier (checked at +6). */
   tackleRange: 30,
+  tackleCheck: 36,
+  /** Seconds before the same player may tackle again. */
   tackleCooldown: 0.8,
+  /** A slow, low ball within this range is trapped. */
   pickupRange: 21,
+  /** Stamina drained per sprinting second, and regained per resting second. */
   staminaDrain: 30,
   staminaRegen: 16,
 };
 
 export const BALL = {
   radius: 7,
-  friction: 1.45,
+  /** Exponential drag per second: rolling on the grass, and in the air. */
+  groundFriction: 1.45,
   airFriction: 0.22,
+  /** Downward pull on a ball in the air, px/s^2. */
   gravity: 980,
+  /** How much vertical speed survives a bounce. */
   bounce: 0.45,
+  /** A pass travels at clamp(distance * 2.1, 380, 640) px/s. */
   passMin: 380,
   passMax: 640,
+  /** A shot leaves the foot at 860 px/s. */
   shotSpeed: 860,
+  /** A shot rises with this much initial vertical speed, px/s. */
   shotRiseMin: 180,
   shotRiseMax: 300,
+  /** How fast a tackled ball is poked loose, px/s. */
   tacklePoke: 330,
 };
+
+/** Skin tones, cycled across the ten players. */
+export const SKINS = ['#f2c9a0', '#e8b07e', '#c68642', '#8d5524', '#5c3a21'];
 
 export const TEAMS = [
   {
     name: 'Sunset Strikers',
-    short: 'SUN',
+    short: 'SUNSET STRIKERS',
     shirt: '#ff7a3c',
     trim: '#fff3e0',
     shorts: '#ffffff',
-    skin: ['#f2c89b', '#c98d5f', '#8a5a3b', '#f7d7b0', '#6e4426'],
     players: [
-      { number: 1, name: 'Kip Marlowe', role: 'GK' },
-      { number: 4, name: 'Dario Flint', role: 'DF' },
-      { number: 7, name: 'Marlon Voss', role: 'MF' },
-      { number: 9, name: 'Tess Okafor', role: 'FW' },
-      { number: 11, name: 'Juno Park', role: 'FW' },
+      { num: 1, name: 'Kip Marlowe', role: 'GK' },
+      { num: 4, name: 'Dario Flint', role: 'DF' },
+      { num: 7, name: 'Marlon Voss', role: 'MF' },
+      { num: 9, name: 'Tess Okafor', role: 'FW' },
+      { num: 11, name: 'Juno Park', role: 'FW' },
     ],
   },
   {
     name: 'Harbour Blues',
-    short: 'HAR',
+    short: 'HARBOUR BLUES',
     shirt: '#2f6fd0',
     trim: '#dbeafe',
     shorts: '#101828',
-    skin: ['#f2c89b', '#c98d5f', '#8a5a3b', '#f7d7b0', '#6e4426'],
     players: [
-      { number: 1, name: 'Bram Sutter', role: 'GK' },
-      { number: 3, name: 'Nils Adeyemi', role: 'DF' },
-      { number: 6, name: 'Petra Lind', role: 'DF' },
-      { number: 8, name: 'Olu Femi', role: 'MF' },
-      { number: 10, name: 'Kasper Wren', role: 'FW' },
+      { num: 1, name: 'Bram Sutter', role: 'GK' },
+      { num: 3, name: 'Nils Adeyemi', role: 'DF' },
+      { num: 6, name: 'Petra Lind', role: 'DF' },
+      { num: 8, name: 'Olu Femi', role: 'MF' },
+      { num: 10, name: 'Kasper Wren', role: 'FW' },
     ],
   },
 ];
 
-/** Kickoff formation anchors, in field coordinates: home attacks the right goal. */
+/**
+ * Kickoff anchors, home attacks right: GK, DF, DF, MF, FW. The away team
+ * mirrors them (x -> 1280 - x). The roster order maps onto these spots, so
+ * Marlon Voss (MF) starts at the second DF anchor.
+ */
 export const FORMATION = [
-  [
-    { x: 132, y: 360 },
-    { x: 370, y: 220 },
-    { x: 370, y: 500 },
-    { x: 600, y: 360 },
-    { x: 760, y: 360 },
-  ],
-  [
-    { x: 1148, y: 360 },
-    { x: 910, y: 220 },
-    { x: 910, y: 500 },
-    { x: 680, y: 360 },
-    { x: 520, y: 360 },
-  ],
+  { x: 132, y: 360 },
+  { x: 370, y: 220 },
+  { x: 370, y: 500 },
+  { x: 600, y: 360 },
+  { x: 760, y: 360 },
 ];
 
 export const PALETTE = {
   backdrop: '#0c1f14',
-  stand: '#14261a',
-  standEdge: '#1e3a28',
-  grassA: '#3f9e4d',
-  grassB: '#379147',
-  grassEdge: '#2c7a3c',
-  line: 'rgba(255,255,255,0.92)',
-  lineSoft: 'rgba(255,255,255,0.55)',
-  net: 'rgba(255,255,255,0.85)',
-  post: '#f8fafc',
-  ball: '#f8fafc',
-  ballMark: '#1f2937',
-  panel: 'rgba(10,18,12,0.88)',
-  panelEdge: '#e8b64c',
-  text: '#f4ead8',
-  muted: '#b8c4ae',
-  gold: '#e8b64c',
-  good: '#7ddc8a',
-  danger: '#e5534b',
-  sky: '#ff9a5c',
-  skyTop: '#2b3a67',
+  stands: '#14301f',
+  tier: '#0f2a18',
+  stripeA: '#3f9e4d',
+  stripeB: '#379147',
+  line: '#f5f5f0',
+  panel: 'rgba(8, 14, 10, 0.88)',
+  gold: '#d4af37',
+  goldBright: '#e8c15a',
+  text: '#f2f2e8',
+  muted: '#9aa5a0',
+  hint: '#8fa396',
 };
 
 export const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
-export const DISPLAY_FONT = 'Georgia, "Times New Roman", serif';
+export const DISPLAY_FONT = '"Arial Black", "Segoe UI", system-ui, sans-serif';
 
 /** Where the best result is kept between visits (this browser only). */
 export const BEST_KEY = 'sunset-strikers.best';
